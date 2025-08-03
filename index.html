@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ByteHachi</title>
+  <style>
+    body {
+      background: #fff;
+      color: #5786D9;
+      font-family: monospace;
+      padding: 20px;
+      position: relative;
+    }
+    textarea {
+      width: 100%;
+      height: 120px;
+      background: #fff;
+      color: #5786D9;
+      border: 1px solid #5786D9;
+      padding: 10px;
+      font-size: 16px;
+      position: relative;
+      z-index: 1;
+    }
+    button {
+      background: #fff;
+      color: #5786D9;
+      border: 1px solid #5786D9;
+      padding: 10px 20px;
+      margin: 5px 5px 5px 0;
+      cursor: pointer;
+    }
+    canvas {
+      width: 100%;
+      height: 100px;
+      background: #f;
+      display: block;
+      margin-top: 20px;
+    }
+    h2 {
+      margin-top: 40px;
+    }
+    .underline {
+      position: absolute;
+      height: 18px;
+      width: 8px;
+      background: #0f0;
+      opacity: 0.3;
+      pointer-events: none;
+      top: 10px;
+      display: none;
+    }
+    .textarea-wrapper {
+      position: relative;
+    }
+    .gif-container {
+      position: fixed;
+      bottom: 10px;
+      right: 10px;
+      width: 100px;
+      height: 100px;
+      z-index: 999;
+    }
+  </style>
+</head>
+<body>
+  <h1>Hachiware Bytebeat Player</h1>
+  <p>by <a href="https://tiktok.com/@sillymaster.s" target="_blank" style="color: #26B7FF;">Hachiware</a></p>
+  <div class="textarea-wrapper">
+    <textarea id="code">10*(t>>7|t|t>>6)+4*(t&t>>13|t>>6)</textarea>
+    <div id="underline" class="underline"></div>
+  </div>
+  <button id="play">Play</button>
+  <button id="stop">Stop</button>
+  <canvas id="viz" width="800" height="100"></canvas>
+
+  <h2>Templates</h2>
+  <button onclick="setCode(1)">salinewin</button>
+  <button onclick="setCode(2)">salinewin 2</button>
+  <button onclick="setCode(3)">random</button>
+
+  <div class="gif-container">
+    <div class="tenor-gif-embed" data-postid="16633742758176803867" data-share-method="host" data-aspect-ratio="1" data-width="100%">
+      <a href="https://tenor.com/view/333-gif-16633742758176803867">333 GIF</a>from 
+      <a href="https://tenor.com/search/333-gifs">333 GIFs</a>
+    </div>
+  </div>
+  <script type="text/javascript" async src="https://tenor.com/embed.js"></script>
+
+  <script>
+    let node, audioCtx, analyser, dataArray, animationId;
+    let underlineInterval, lastT = 0;
+    const underline = document.getElementById("underline");
+    const textarea = document.getElementById("code");
+
+    function setCode(which) {
+      const formulas = {
+        1: 't*((t&4096?t%65536<59392?7:t&7:16)+(1&t>>14))>> (3&-t>>(t&2048?2:10)) | t>>(t&16384?t&4096?10:3:2)',
+        2: 't*((t/2>>10|t%16*t>>8)&8*t>>12&18)|-(t/16)+64',
+        3: '(t>>9^(t>>9)-1^1)%13*t'
+      };
+      textarea.value = formulas[which];
+      start(); // auto-play on template click
+    }
+
+    async function start() {
+      stopPlayback(); // stop any existing audio
+
+      const code = textarea.value;
+      const ctx = new AudioContext({ sampleRate: 8000 });
+
+      const workletCode = `
+        class BB extends AudioWorkletProcessor {
+          constructor() {
+            super();
+            this.t = 0;
+            this.f = t => 0;
+            this.port.onmessage = e => {
+              try {
+                this.f = new Function("t", "return " + e.data);
+              } catch {
+                this.f = t => 0;
+              }
+            };
+          }
+          process(_, outputs) {
+            const output = outputs[0][0];
+            for (let i = 0; i < output.length; i++) {
+              const v = this.f(this.t++);
+              output[i] = ((v & 255) - 128) / 128;
+            }
+            this.port.postMessage({ t: this.t });
+            return true;
+          }
+        }
+        registerProcessor("bb", BB);
+      `;
+
+      const blob = new Blob([workletCode], { type: "application/javascript" });
+      const url = URL.createObjectURL(blob);
+      await ctx.audioWorklet.addModule(url);
+
+      node = new AudioWorkletNode(ctx, "bb");
+      node.port.postMessage(code);
+      node.port.onmessage = e => {
+        if (e.data?.t !== undefined) {
+          lastT = e.data.t;
+        }
+      };
+      node.connect(ctx.destination);
+
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      node.connect(analyser);
+
+      dataArray = new Uint8Array(analyser.frequencyBinCount);
+      audioCtx = ctx;
+
+      visualize();
+      startUnderline();
+    }
+
+    function visualize() {
+      const canvas = document.getElementById("viz");
+      const ctx = canvas.getContext("2d");
+
+      function draw() {
+        if (!analyser) return;
+        animationId = requestAnimationFrame(draw);
+        analyser.getByteTimeDomainData(dataArray);
+
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.strokeStyle = "#5786D9";
+        ctx.beginPath();
+        const sliceWidth = canvas.width / dataArray.length;
+        let x = 0;
+        for (let i = 0; i < dataArray.length; i++) {
+          const v = dataArray[i] / 128.0;
+          const y = (v * canvas.height) / 2;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+          x += sliceWidth;
+        }
+        ctx.lineTo(canvas.width, canvas.height / 2);
+        ctx.stroke();
+      }
+
+      draw();
+    }
+
+    function startUnderline() {
+      stopUnderline();
+      underline.style.display = "block";
+      underlineInterval = setInterval(() => {
+        const codeText = textarea.value;
+        const index = lastT % codeText.length;
+
+        const span = document.createElement("span");
+        span.textContent = codeText.substring(0, index);
+        span.style.visibility = "hidden";
+        span.style.whiteSpace = "pre-wrap";
+        span.style.font = getComputedStyle(textarea).font;
+        span.style.position = "absolute";
+        span.style.left = textarea.offsetLeft + "px";
+        span.style.top = textarea.offsetTop + "px";
+
+        document.body.appendChild(span);
+        const width = span.offsetWidth;
+        span.remove();
+
+        underline.style.left = (width + 10) + "px";
+        underline.style.top = "10px";
+      }, 50);
+    }
+
+    function stopUnderline() {
+      clearInterval(underlineInterval);
+      underline.style.display = "none";
+    }
+
+    function stopPlayback() {
+      if (node) node.disconnect(), node = null;
+      if (audioCtx) audioCtx.close(), audioCtx = null;
+      if (animationId) cancelAnimationFrame(animationId), animationId = null;
+      stopUnderline();
+    }
+
+    document.getElementById("play").onclick = start;
+    document.getElementById("stop").onclick = stopPlayback;
+    textarea.addEventListener("input", stopUnderline);
+  </script>
+</body>
+</html>
